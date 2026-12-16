@@ -4,58 +4,5 @@ httpx
 pydantic
 python-dotenv
 google-genai
-import yfinance as yf
+yfinance
 
-
-def fetch_yfinance_company(ticker: str) -> Optional[dict]:
-    try:
-        t = yf.Ticker(ticker)
-        info = t.info or {}
-        price = float(
-            info.get("currentPrice")
-            or info.get("regularMarketPrice")
-            or info.get("previousClose")
-            or 0.0
-        )
-        name = info.get("longName") or info.get("shortName")
-        if not name and price <= 0:
-            return None
-
-        pe_ratio = float(info.get("trailingPE") or info.get("forwardPE") or 15.0)
-        roe = float(info.get("returnOnEquity") or 0.12)
-        op_margin = float(info.get("operatingMargins") or 0.15)
-        current_ratio = float(info.get("currentRatio") or 1.3)
-        debt_to_equity = float(info.get("debtToEquity") or 80.0) / 100.0
-        peg_ratio = float(info.get("pegRatio") or 1.5)
-        rev_growth = float(info.get("revenueGrowth") or 0.08)
-
-        # Aproximación conservadora de ROIC y valor intrínseco si faltan datos históricos
-        roic_est = round(roe * 0.75, 4)
-        eps_est = safe_div(price, pe_ratio, 1.0)
-        dcf_est = round(eps_est * ((1 + min(max(rev_growth, 0.03), 0.18)) ** 5) * 14, 2)
-
-        return {
-            "ticker": ticker.upper(),
-            "name": name or ticker.upper(),
-            "exchange": info.get("exchange") or "GLOBAL",
-            "sector": info.get("sector") or "General",
-            "price": price,
-            "roic": roic_est,
-            "roe": roe,
-            "operating_margin": op_margin,
-            "net_debt_to_ebitda": round(max(0.0, debt_to_equity), 2),
-            "current_ratio": current_ratio,
-            "interest_coverage": 6.0,
-            "revenue_cagr_5y": rev_growth,
-            "eps_cagr_5y": rev_growth,
-            "fcf_conversion": 0.80,
-            "pe_ratio": pe_ratio,
-            "pe_5y_avg": round(pe_ratio * 0.95, 2),
-            "peg_ratio": peg_ratio,
-            "dcf_intrinsic_value": dcf_est,
-            "description": info.get("longBusinessSummary") or f"Emisora {ticker.upper()} consultada vía mercado global.",
-            "business_model": f"Operación en {info.get('industry') or 'su sector'} cotizada en {info.get('exchange') or 'bolsa internacional'}.",
-            "moat": f"Sector {info.get('sector') or 'General'}; revisa márgenes, retorno de capital y ventaja competitiva frente a pares.",
-        }
-    except Exception:
-        return None
