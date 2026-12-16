@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from google import genai
 import httpx
 from pydantic import BaseModel, Field
+import yfinance as yf
 
 load_dotenv()
 
@@ -16,7 +17,7 @@ FMP_BASE_URL = "https://financialmodelingprep.com/stable"
 app = FastAPI(
     title="AlphaScope Pro API",
     description="Backend para análisis fundamental, scoring a largo plazo, portafolio y asesoría financiera.",
-    version="1.1.0",
+    version="1.2.0",
 )
 
 app.add_middleware(
@@ -184,61 +185,117 @@ async def fetch_fmp_company(ticker: str) -> Optional[dict]:
     if not FMP_API_KEY:
         return None
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        profile_r = await client.get(
-            f"{FMP_BASE_URL}/profile",
-            params={"symbol": ticker, "apikey": FMP_API_KEY},
-        )
-        metrics_r = await client.get(
-            f"{FMP_BASE_URL}/key-metrics-ttm",
-            params={"symbol": ticker, "apikey": FMP_API_KEY},
-        )
-        ratios_r = await client.get(
-            f"{FMP_BASE_URL}/ratios-ttm",
-            params={"symbol": ticker, "apikey": FMP_API_KEY},
-        )
-        growth_r = await client.get(
-            f"{FMP_BASE_URL}/financial-growth",
-            params={"symbol": ticker, "limit": 5, "apikey": FMP_API_KEY},
-        )
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            profile_r = await client.get(
+                f"{FMP_BASE_URL}/profile",
+                params={"symbol": ticker, "apikey": FMP_API_KEY},
+            )
+            metrics_r = await client.get(
+                f"{FMP_BASE_URL}/key-metrics-ttm",
+                params={"symbol": ticker, "apikey": FMP_API_KEY},
+            )
+            ratios_r = await client.get(
+                f"{FMP_BASE_URL}/ratios-ttm",
+                params={"symbol": ticker, "apikey": FMP_API_KEY},
+            )
+            growth_r = await client.get(
+                f"{FMP_BASE_URL}/financial-growth",
+                params={"symbol": ticker, "limit": 5, "apikey": FMP_API_KEY},
+            )
 
-    if profile_r.status_code != 200 or not profile_r.json():
+        if profile_r.status_code != 200 or not profile_r.json():
+            return None
+
+        profile = profile_r.json()[0]
+        km = metrics_r.json()[0] if metrics_r.status_code == 200 and metrics_r.json() else {}
+        rt = ratios_r.json()[0] if ratios_r.status_code == 200 and ratios_r.json() else {}
+        gr = growth_r.json()[0] if growth_r.status_code == 200 and growth_r.json() else {}
+
+        price = float(profile.get("price") or 0.0)
+        pe_ratio = float(rt.get("priceToEarningsRatioTTM") or rt.get("peRatioTTM") or 15.0)
+        eps = safe_div(price, pe_ratio, 1.0)
+        rev_growth = float(gr.get("fiveYRevenueGrowthPerShare") or 0.08)
+        dcf_est = round(eps * ((1 + min(max(rev_growth, 0.03), 0.20)) ** 5) * 15, 2)
+
+        return {
+            "ticker": ticker.upper(),
+            "name": profile.get("companyName", ticker.upper()),
+            "exchange": profile.get("exchangeShortName") or profile.get("exchange", "N/A"),
+            "sector": profile.get("sector", "General"),
+            "price": price,
+            "roic": float(km.get("returnOnInvestedCapitalTTM") or km.get("roicTTM") or 0.12),
+            "roe": float(km.get("returnOnEquityTTM") or km.get("roeTTM") or 0.14),
+            "operating_margin": float(rt.get("operatingProfitMarginTTM") or 0.15),
+            "net_debt_to_ebitda": float(km.get("netDebtToEBITDATTM") or 1.5),
+            "current_ratio": float(rt.get("currentRatioTTM") or 1.3),
+            "interest_coverage": float(rt.get("interestCoverageRatioTTM") or km.get("interestCoverageTTM") or 6.0),
+            "revenue_cagr_5y": rev_growth,
+            "eps_cagr_5y": float(gr.get("fiveYNetIncomeGrowthPerShare") or 0.09),
+            "fcf_conversion": 0.80,
+            "pe_ratio": pe_ratio,
+            "pe_5y_avg": round(pe_ratio * 0.95, 2),
+            "peg_ratio": float(rt.get("priceToEarningsGrowthRatioTTM") or rt.get("pegRatioTTM") or 1.4),
+            "dcf_intrinsic_value": dcf_est,
+            "description": profile.get("description", ""),
+            "business_model": f"Operación en {profile.get('industry', 'su industria')} reportada en {profile.get('exchange', 'bolsa')}.",
+            "moat": f"Sector {profile.get('sector', 'General')}; compara con pares del mismo sector y flujo de caja libre.",
+        }
+    except Exception:
         return None
 
-    profile = profile_r.json()[0]
-    km = metrics_r.json()[0] if metrics_r.status_code == 200 and metrics_r.json() else {}
-    rt = ratios_r.json()[0] if ratios_r.status_code == 200 and ratios_r.json() else {}
-    gr = growth_r.json()[0] if growth_r.status_code == 200 and growth_r.json() else {}
 
-    price = float(profile.get("price") or 0.0)
-    pe_ratio = float(rt.get("priceToEarningsRatioTTM") or rt.get("peRatioTTM") or 15.0)
-    eps = safe_div(price, pe_ratio, 1.0)
-    rev_growth = float(gr.get("fiveYRevenueGrowthPerShare") or 0.08)
-    dcf_est = round(eps * ((1 + min(max(rev_growth, 0.03), 0.20)) ** 5) * 15, 2)
+def fetch_yfinance_company(ticker: str) -> Optional[dict]:
+    try:
+        t = yf.Ticker(ticker)
+        info = t.info or {}
+        price = float(
+            info.get("currentPrice")
+            or info.get("regularMarketPrice")
+            or info.get("previousClose")
+            or 0.0
+        )
+        name = info.get("longName") or info.get("shortName")
+        if not name and price <= 0:
+            return None
 
-    return {
-        "ticker": ticker.upper(),
-        "name": profile.get("companyName", ticker.upper()),
-        "exchange": profile.get("exchangeShortName") or profile.get("exchange", "N/A"),
-        "sector": profile.get("sector", "General"),
-        "price": price,
-        "roic": float(km.get("returnOnInvestedCapitalTTM") or km.get("roicTTM") or 0.12),
-        "roe": float(km.get("returnOnEquityTTM") or km.get("roeTTM") or 0.14),
-        "operating_margin": float(rt.get("operatingProfitMarginTTM") or 0.15),
-        "net_debt_to_ebitda": float(km.get("netDebtToEBITDATTM") or 1.5),
-        "current_ratio": float(rt.get("currentRatioTTM") or 1.3),
-        "interest_coverage": float(rt.get("interestCoverageRatioTTM") or km.get("interestCoverageTTM") or 6.0),
-        "revenue_cagr_5y": rev_growth,
-        "eps_cagr_5y": float(gr.get("fiveYNetIncomeGrowthPerShare") or 0.09),
-        "fcf_conversion": 0.80,
-        "pe_ratio": pe_ratio,
-        "pe_5y_avg": round(pe_ratio * 0.95, 2),
-        "peg_ratio": float(rt.get("priceToEarningsGrowthRatioTTM") or rt.get("pegRatioTTM") or 1.4),
-        "dcf_intrinsic_value": dcf_est,
-        "description": profile.get("description", ""),
-        "business_model": f"Operación en {profile.get('industry', 'su industria')} reportada en {profile.get('exchange', 'bolsa')}.",
-        "moat": f"Sector {profile.get('sector', 'General')}; compara con pares del mismo sector y flujo de caja libre.",
-    }
+        pe_ratio = float(info.get("trailingPE") or info.get("forwardPE") or 15.0)
+        roe = float(info.get("returnOnEquity") or 0.12)
+        op_margin = float(info.get("operatingMargins") or 0.15)
+        current_ratio = float(info.get("currentRatio") or 1.3)
+        debt_to_equity = float(info.get("debtToEquity") or 80.0) / 100.0
+        peg_ratio = float(info.get("pegRatio") or 1.5)
+        rev_growth = float(info.get("revenueGrowth") or 0.08)
+
+        roic_est = round(roe * 0.75, 4)
+        eps_est = safe_div(price, pe_ratio, 1.0)
+        dcf_est = round(eps_est * ((1 + min(max(rev_growth, 0.03), 0.18)) ** 5) * 14, 2)
+
+        return {
+            "ticker": ticker.upper(),
+            "name": name or ticker.upper(),
+            "exchange": info.get("exchange") or "GLOBAL",
+            "sector": info.get("sector") or "General",
+            "price": price,
+            "roic": roic_est,
+            "roe": roe,
+            "operating_margin": op_margin,
+            "net_debt_to_ebitda": round(max(0.0, debt_to_equity), 2),
+            "current_ratio": current_ratio,
+            "interest_coverage": 6.0,
+            "revenue_cagr_5y": rev_growth,
+            "eps_cagr_5y": rev_growth,
+            "fcf_conversion": 0.80,
+            "pe_ratio": pe_ratio,
+            "pe_5y_avg": round(pe_ratio * 0.95, 2),
+            "peg_ratio": peg_ratio,
+            "dcf_intrinsic_value": dcf_est,
+            "description": info.get("longBusinessSummary") or f"Emisora {ticker.upper()} consultada vía mercado global.",
+            "business_model": f"Operación en {info.get('industry') or 'su sector'} cotizada en {info.get('exchange') or 'bolsa internacional'}.",
+            "moat": f"Sector {info.get('sector') or 'General'}; revisa márgenes, retorno de capital y ventaja competitiva frente a pares.",
+        }
+    except Exception:
+        return None
 
 
 @app.get("/")
@@ -255,6 +312,10 @@ async def analyze_company(ticker: str):
     symbol = ticker.strip().upper()
     data = await fetch_fmp_company(symbol)
     source = "financial_modeling_prep"
+
+    if not data:
+        data = fetch_yfinance_company(symbol)
+        source = "yfinance"
 
     if not data:
         data = FALLBACK_COMPANIES.get(symbol)
