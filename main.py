@@ -10,8 +10,8 @@ import yfinance as yf
 
 load_dotenv()
 
-FMP_API_KEY = os.getenv("FMP_API_KEY", "").strip()
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+FMP_API_KEY = os.getenv("AQ.Ab8RN6KMFw0KWWnkrBDIVC6WG7cwyAPdwq8cgC-Qo6OxyBUVng", "").strip()
+GEMINI_API_KEY = os.getenv("PY361Tusi3JTaCfvPQnm0ze7kUhgFjvW", "").strip()
 FMP_BASE_URL = "https://financialmodelingprep.com/stable"
 
 app = FastAPI(
