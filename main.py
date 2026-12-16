@@ -16,8 +16,8 @@ FMP_BASE_URL = "https://financialmodelingprep.com/stable"
 
 app = FastAPI(
     title="AlphaScope Pro API",
-    description="Backend para análisis fundamental, scoring a largo plazo, portafolio y asesoría financiera.",
-    version="1.2.1",
+    description="Backend para análisis fundamental, búsqueda global, portafolio y asesoría financiera.",
+    version="1.3.0",
 )
 
 app.add_middleware(
@@ -303,6 +303,63 @@ def health_check():
     }
 
 
+@app.get("/api/search")
+async def search_tickers(q: str):
+    query = q.strip()
+    if len(query) < 1:
+        return {"results": []}
+
+    results = []
+    # 1. Buscar sugerencias globales vía Yahoo Finance Search
+    try:
+        async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
+            r = await client.get(
+                "https://query2.finance.yahoo.com/v1/finance/search",
+                params={"q": query, "quotesCount": 8, "newsCount": 0},
+            )
+            if r.status_code == 200:
+                quotes = r.json().get("quotes", [])
+                for item in quotes:
+                    sym = item.get("symbol")
+                    if sym and item.get("quoteType") in ("EQUITY", "ETF"):
+                        results.append({
+                            "symbol": sym,
+                            "name": item.get("shortname") or item.get("longname") or sym,
+                            "exchange": item.get("exchDisp") or item.get("exchange") or "GLOBAL",
+                        })
+    except Exception:
+        pass
+
+    return {"results": results[:8]}
+
+
+@app.get("/api/quotes")
+def get_live_quotes(symbols: str):
+    sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()][:20]
+    quotes = {}
+    for sym in sym_list:
+        try:
+            t = yf.Ticker(sym)
+            info = t.info or {}
+            price = float(
+                info.get("currentPrice")
+                or info.get("regularMarketPrice")
+                or info.get("previousClose")
+                or 0.0
+            )
+            prev = float(info.get("previousClose") or price or 1.0)
+            change_pct = round(((price - prev) / prev) * 100, 2) if prev > 0 else 0.0
+            quotes[sym] = {
+                "price": round(price, 2),
+                "change_pct": change_pct,
+                "sector": info.get("sector") or "General",
+                "name": info.get("shortName") or sym,
+            }
+        except Exception:
+            quotes[sym] = {"price": 0.0, "change_pct": 0.0, "sector": "General", "name": sym}
+    return {"quotes": quotes}
+
+
 @app.get("/api/analyze/{ticker}")
 async def analyze_company(ticker: str):
     symbol = ticker.strip().upper()
@@ -320,7 +377,7 @@ async def analyze_company(ticker: str):
     if not data:
         raise HTTPException(
             status_code=404,
-            detail=f"No se encontraron datos para '{symbol}'. Verifica el símbolo bursátil.",
+            detail=f"No se encontraron datos para '{symbol}'. Usa el autocompletado para elegir el símbolo exacto.",
         )
 
     scoring = compute_fundamental_score(data)
@@ -382,50 +439,51 @@ def diagnose_portfolio(req: PortfolioRequest):
         "recommendations": recommendations,
     }
 
+
 @app.post("/api/chat")
 def financial_advisor_chat(req: ChatRequest):
-  if not gemini_client:
-    return {
-        "reply": (
-            "Modo sin clave de Gemini configurada. Define `GEMINI_API_KEY` en"
-            " tu entorno para activar las respuestas generativas."
+    if not gemini_client:
+        return {
+            "reply": (
+                "Modo sin clave de Gemini configurada. Define `GEMINI_API_KEY` en tu entorno para "
+                "activar las respuestas generativas."
+            )
+        }
+
+    system_instruction = (
+        "Eres un analista de inversiones de largo plazo (Value & Quality Investing). "
+        "Responde SIEMPRE en español con una estructura visual impecable y fácil de leer, usando exactamente estas secciones:\n"
+        "### 1. Resumen Ejecutivo\n"
+        "(2 a 3 líneas claras y directas)\n\n"
+        "### 2. Puntos Clave y Métricas\n"
+        "- Viñetas cortas con **conceptos en negrita** y cifras concretas.\n\n"
+        "### 3. Riesgos y Escenarios\n"
+        "- Viñetas breves sobre qué vigilar antes de invertir.\n\n"
+        "### 4. Conclusión Educativa\n"
+        "(1 párrafo breve; nunca des garantías de rendimiento ni asesoría regulada personalizada)."
+    )
+
+    context_parts = []
+    if req.company_context:
+        context_parts.append(f"Contexto de empresa analizada: {req.company_context}")
+    if req.portfolio_context:
+        context_parts.append(f"Contexto de portafolio del usuario: {req.portfolio_context}")
+
+    recent_history = req.history[-4:]
+    if recent_history:
+        hist_str = "\n".join([f"{m.role}: {m.content[:400]}" for m in recent_history])
+        context_parts.append(f"Historial reciente:\n{hist_str}")
+
+    prompt = req.message
+    if context_parts:
+        prompt = "\n".join(context_parts) + f"\n\nPregunta del usuario:\n{req.message}"
+
+    try:
+        response = gemini_client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+            config={"system_instruction": system_instruction, "temperature": 0.3},
         )
-    }
-
-  system_instruction = (
-      "Eres un analista de inversiones de largo plazo (Value & Quality"
-      " Investing). Responde en español con claridad, rigor matemático y"
-      " enfoque educativo. Nunca des garantías de rendimiento ni asesoría"
-      " regulada personalizada; explica criterios, métricas, riesgos y"
-      " escenarios de decisión."
-  )
-
-  context_parts = []
-  if req.company_context:
-    context_parts.append(f"Contexto de empresa analizada: {req.company_context}")
-  if req.portfolio_context:
-    context_parts.append(
-        f"Contexto de portafolio del usuario: {req.portfolio_context}"
-    )
-
-  recent_history = req.history[-4:]
-  if recent_history:
-    hist_str = "\n".join(
-        [f"{m.role}: {m.content[:400]}" for m in recent_history]
-    )
-    context_parts.append(f"Historial reciente:\n{hist_str}")
-
-  prompt = req.message
-  if context_parts:
-    prompt = "\n".join(context_parts) + f"\n\nPregunta del usuario:\n{req.message}"
-
-  try:
-    response = gemini_client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config={"system_instruction": system_instruction, "temperature": 0.3},
-    )
-    return {"reply": response.text or "No se generó respuesta de texto."}
-  except Exception as e:
-    return {"reply": f"Aviso técnico del modelo Gemini: {str(e)}"}
-
+        return {"reply": response.text or "No se generó respuesta."}
+    except Exception as e:
+        return {"reply": f"Aviso técnico del modelo Gemini: {str(e)}"}
