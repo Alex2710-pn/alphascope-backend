@@ -292,6 +292,260 @@ def fetch_yfinance_company(ticker: str) -> Optional[dict]:
         }
     except Exception:
         return None
+import json
+import os
+from pydantic import BaseModel
+from typing import List, Optional
+from google import genai
+
+
+class TestTurn(BaseModel):
+    question: str
+    answer: str
+
+
+class InvestorTestRequest(BaseModel):
+    age: int = 30
+    history: List[TestTurn] = []
+    portfolio_summary: Optional[str] = ""
+
+
+@app.post("/api/investor-test/next")
+def investor_test_next(req: InvestorTestRequest):
+    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    turn_count = len(req.history)
+    max_turns = 5
+
+    history_text = "\n".join(
+        [f"{i+1}. P: {h.question}\n   R: {h.answer}" for i, h in enumerate(req.history)]
+    ) or "Ninguna todavía (es la primera pregunta)."
+
+    prompt = f"""
+Eres un asesor financiero profesional experto en perfilamiento de inversionistas.
+Tu objetivo es determinar si el usuario tiene perfil: "conservador", "moderado" o "agresivo".
+
+Datos del usuario:
+- Edad: {req.age} años
+- Resumen de su portafolio actual (si tiene): {req.portfolio_summary or "Sin posiciones cargadas"}
+- Preguntas respondidas hasta ahora: {turn_count} de {max_turns}
+
+Historial:
+{history_text}
+
+Instrucciones estrictas:
+1. Si preguntas respondidas < {max_turns}:
+   Genera la SIGUIENTE pregunta adaptada a lo que acaba de responder (cubre horizonte de inversión, reacción ante caídas del -20%, estabilidad de ingresos/liquidez, conocimiento y objetivo).
+   Responde ÚNICAMENTE con un JSON válido con este formato exacto:
+   {{
+     "status": "in_progress",
+     "question_number": {turn_count + 1},
+     "total_questions": {max_turns},
+     "question": "Texto de la pregunta aquí",
+     "options": ["Opción A", "Opción B", "Opción C", "Opción D"]
+   }}
+
+2. Si preguntas respondidas >= {max_turns}:
+   Evalúa todo el historial y la edad para asignar el perfil final.
+   Responde ÚNICAMENTE con un JSON válido con este formato exacto:
+   {{
+     "status": "completed",
+     "profile": "conservador" | "moderado" | "agresivo",
+     "equity_pct": 60,
+     "fixed_income_pct": 40,
+     "title": "Perfil Moderado — Equilibrio y Crecimiento",
+     "recommendation": "Explicación clara y directa de 2 a 3 oraciones sobre cómo alinear su portafolio a este perfil y su edad.",
+     "next_steps": [
+       "Paso accionable 1",
+       "Paso accionable 2",
+       "Paso accionable 3"
+     ]
+   }}
+"""
+
+    if not api_key:
+        return _fallback_investor_test(req)
+
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+        )
+        raw = (response.text or "").strip()
+        # Limpiar posibles bloques markdown ```json ... ```
+        if raw.startswith("```"):
+            raw = raw.split("```")[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+            raw = raw.strip()
+        return json.loads(raw)
+    except Exception:
+        return _fallback_investor_test(req)
+
+
+def _fallback_investor_test(req: InvestorTestRequest):
+    questions = [
+        ("¿Cuál es tu horizonte principal para mantener invertido este dinero?",
+         ["Menos de 2 años", "Entre 2 y 5 años", "Entre 5 y 10 años", "Más de 10 años"]),
+        ("Si tu portafolio cae un 20% en un mes por volatilidad del mercado, ¿qué harías?",
+         ["Vendería todo para evitar perder más", "Vendería una parte para pasarme a renta fija", "Mantendría mis posiciones sin cambios", "Aprovecharía para comprar más a menor precio"]),
+        ("¿Qué porcentaje de tu dinero necesitas tener disponible para emergencias a corto plazo?",
+         ["Casi todo (no tengo fondo de emergencia)", "Alrededor de la mitad", "Menos del 20%", "Ninguno, ya tengo fondo de emergencia aparte"]),
+        ("¿Cuál describe mejor tu experiencia invirtiendo en bolsa?",
+         ["Es mi primera vez / principiante", "He comprado CETES o ETFs básicos", "Invierto en acciones individuales y ETFs", "Manejo carteras diversificadas y activos volátiles"]),
+        ("¿Qué priorizas más en tus inversiones?",
+         ["Proteger mi capital aunque gane poco", "Superar la inflación con riesgo controlado", "Balance entre crecimiento y dividendos", "Máximo crecimiento a largo plazo aunque haya caídas"]),
+    ]
+    idx = len(req.history)
+    if idx < len(questions):
+        q, opts = questions[idx]
+        return {
+            "status": "in_progress",
+            "question_number": idx + 1,
+            "total_questions": len(questions),
+            "question": q,
+            "options": opts,
+        }
+    return {
+        "status": "completed",
+        "profile": "moderado",
+        "equity_pct": 60,
+        "fixed_income_pct": 40,
+        "title": "Perfil Moderado — Equilibrio y Crecimiento",
+        "recommendation": f"Con {req.age} años, mantener un balance de 60% renta variable y 40% renta fija suele ofrecer buen crecimiento controlando la volatilidad.",
+        "next_steps": [
+            "Diversifica con ETFs amplios antes de concentrar en una sola acción.",
+            "Mantén un fondo de emergencia separado en instrumentos líquidos.",
+            "Revisa y rebalancea tus sectores cada 6 meses."
+        ]
+    }
+import json
+import os
+from pydantic import BaseModel
+from typing import List, Optional
+from google import genai
+
+
+class TestTurn(BaseModel):
+    question: str
+    answer: str
+
+
+class InvestorTestRequest(BaseModel):
+    age: int = 30
+    history: List[TestTurn] = []
+    portfolio_summary: Optional[str] = ""
+
+
+@app.post("/api/investor-test/next")
+def investor_test_next(req: InvestorTestRequest):
+    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    turn_count = len(req.history)
+    max_turns = 5
+
+    history_text = "\n".join(
+        [f"{i+1}. P: {h.question}\n   R: {h.answer}" for i, h in enumerate(req.history)]
+    ) or "Ninguna todavía (es la primera pregunta)."
+
+    prompt = f"""
+Eres un asesor financiero profesional experto en perfilamiento de inversionistas.
+Tu objetivo es determinar si el usuario tiene perfil: "conservador", "moderado" o "agresivo".
+
+Datos del usuario:
+- Edad: {req.age} años
+- Resumen de su portafolio actual (si tiene): {req.portfolio_summary or "Sin posiciones cargadas"}
+- Preguntas respondidas hasta ahora: {turn_count} de {max_turns}
+
+Historial:
+{history_text}
+
+Instrucciones estrictas:
+1. Si preguntas respondidas < {max_turns}:
+   Genera la SIGUIENTE pregunta adaptada a lo que acaba de responder (cubre horizonte de inversión, reacción ante caídas del -20%, estabilidad de ingresos/liquidez, conocimiento y objetivo).
+   Responde ÚNICAMENTE con un JSON válido con este formato exacto:
+   {{
+     "status": "in_progress",
+     "question_number": {turn_count + 1},
+     "total_questions": {max_turns},
+     "question": "Texto de la pregunta aquí",
+     "options": ["Opción A", "Opción B", "Opción C", "Opción D"]
+   }}
+
+2. Si preguntas respondidas >= {max_turns}:
+   Evalúa todo el historial y la edad para asignar el perfil final.
+   Responde ÚNICAMENTE con un JSON válido con este formato exacto:
+   {{
+     "status": "completed",
+     "profile": "conservador" | "moderado" | "agresivo",
+     "equity_pct": 60,
+     "fixed_income_pct": 40,
+     "title": "Perfil Moderado — Equilibrio y Crecimiento",
+     "recommendation": "Explicación clara y directa de 2 a 3 oraciones sobre cómo alinear su portafolio a este perfil y su edad.",
+     "next_steps": [
+       "Paso accionable 1",
+       "Paso accionable 2",
+       "Paso accionable 3"
+     ]
+   }}
+"""
+
+    if not api_key:
+        return _fallback_investor_test(req)
+
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+        )
+        raw = (response.text or "").strip()
+        # Limpiar posibles bloques markdown ```json ... ```
+        if raw.startswith("```"):
+            raw = raw.split("```")[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+            raw = raw.strip()
+        return json.loads(raw)
+    except Exception:
+        return _fallback_investor_test(req)
+
+
+def _fallback_investor_test(req: InvestorTestRequest):
+    questions = [
+        ("¿Cuál es tu horizonte principal para mantener invertido este dinero?",
+         ["Menos de 2 años", "Entre 2 y 5 años", "Entre 5 y 10 años", "Más de 10 años"]),
+        ("Si tu portafolio cae un 20% en un mes por volatilidad del mercado, ¿qué harías?",
+         ["Vendería todo para evitar perder más", "Vendería una parte para pasarme a renta fija", "Mantendría mis posiciones sin cambios", "Aprovecharía para comprar más a menor precio"]),
+        ("¿Qué porcentaje de tu dinero necesitas tener disponible para emergencias a corto plazo?",
+         ["Casi todo (no tengo fondo de emergencia)", "Alrededor de la mitad", "Menos del 20%", "Ninguno, ya tengo fondo de emergencia aparte"]),
+        ("¿Cuál describe mejor tu experiencia invirtiendo en bolsa?",
+         ["Es mi primera vez / principiante", "He comprado CETES o ETFs básicos", "Invierto en acciones individuales y ETFs", "Manejo carteras diversificadas y activos volátiles"]),
+        ("¿Qué priorizas más en tus inversiones?",
+         ["Proteger mi capital aunque gane poco", "Superar la inflación con riesgo controlado", "Balance entre crecimiento y dividendos", "Máximo crecimiento a largo plazo aunque haya caídas"]),
+    ]
+    idx = len(req.history)
+    if idx < len(questions):
+        q, opts = questions[idx]
+        return {
+            "status": "in_progress",
+            "question_number": idx + 1,
+            "total_questions": len(questions),
+            "question": q,
+            "options": opts,
+        }
+    return {
+        "status": "completed",
+        "profile": "moderado",
+        "equity_pct": 60,
+        "fixed_income_pct": 40,
+        "title": "Perfil Moderado — Equilibrio y Crecimiento",
+        "recommendation": f"Con {req.age} años, mantener un balance de 60% renta variable y 40% renta fija suele ofrecer buen crecimiento controlando la volatilidad.",
+        "next_steps": [
+            "Diversifica con ETFs amplios antes de concentrar en una sola acción.",
+            "Mantén un fondo de emergencia separado en instrumentos líquidos.",
+            "Revisa y rebalancea tus sectores cada 6 meses."
+        ]
+    }
 
 
 @app.get("/")
