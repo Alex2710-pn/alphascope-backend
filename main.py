@@ -326,31 +326,98 @@ def search_symbols(q: str = ""):
 
 
 
-@app.get("/api/quotes")
-def get_live_quotes(symbols: str):
-    sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()][:20]
-    quotes = {}
-    for sym in sym_list:
+import time
+import yfinance as yf
+
+_QUOTES_CACHE: dict[str, tuple[float, dict]] = {}
+_CACHE_TTL_SECONDS = 120
+
+
+def _fetch_single_quote(sym: str) -> dict:
+    now = time.time()
+    cached = _QUOTES_CACHE.get(sym)
+    if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
+        return cached[1]
+
+    price = 0.0
+    prev = 0.0
+    sector = "General"
+    name = sym
+
+    t = yf.Ticker(sym)
+
+    # 1. Intentar fast_info (más rápido y menos propenso a fallar que .info)
+    try:
+        fi = t.fast_info
+        last_p = fi.get("lastPrice") or fi.get("regularMarketPrice")
+        prev_c = fi.get("previousClose") or fi.get("regularMarketPreviousClose")
+        if last_p is not None and float(last_p) > 0:
+            price = float(last_p)
+        if prev_c is not None and float(prev_c) > 0:
+            prev = float(prev_c)
+    except Exception:
+        pass
+
+    # 2. Respaldo con historial reciente si falta precio o cierre previo
+    if price <= 0.0 or prev <= 0.0:
         try:
-            t = yf.Ticker(sym)
-            info = t.info or {}
-            price = float(
+            hist = t.history(period="5d")
+            if hist is not None and not hist.empty and "Close" in hist:
+                closes = [float(x) for x in hist["Close"].dropna().tolist() if float(x) > 0]
+                if len(closes) >= 1 and price <= 0.0:
+                    price = closes[-1]
+                if len(closes) >= 2 and prev <= 0.0:
+                    prev = closes[-2]
+                elif len(closes) == 1 and prev <= 0.0:
+                    prev = closes[-1]
+        except Exception:
+            pass
+
+    # 3. Intentar .info solo para nombre y sector (y precio si aún falta)
+    try:
+        info = t.info or {}
+        name = info.get("shortName") or info.get("longName") or name
+        sector = info.get("sector") or sector
+        if price <= 0.0:
+            fallback_p = (
                 info.get("currentPrice")
                 or info.get("regularMarketPrice")
                 or info.get("previousClose")
-                or 0.0
             )
-            prev = float(info.get("previousClose") or price or 1.0)
-            change_pct = round(((price - prev) / prev) * 100, 2) if prev > 0 else 0.0
-            quotes[sym] = {
-                "price": round(price, 2),
-                "change_pct": change_pct,
-                "sector": info.get("sector") or "General",
-                "name": info.get("shortName") or sym,
-            }
-        except Exception:
-            quotes[sym] = {"price": 0.0, "change_pct": 0.0, "sector": "General", "name": sym}
+            if fallback_p is not None and float(fallback_p) > 0:
+                price = float(fallback_p)
+        if prev <= 0.0 and info.get("previousClose"):
+            if float(info["previousClose"]) > 0:
+                prev = float(info["previousClose"])
+    except Exception:
+        pass
+
+    if price > 0.0 and prev > 0.0:
+        change_pct = round(((price - prev) / prev) * 100, 2)
+    else:
+        change_pct = 0.0
+
+    result = {
+        "price": round(price, 2) if price > 0.0 else 0.0,
+        "change_pct": change_pct,
+        "sector": sector,
+        "name": name,
+    }
+
+    if price > 0.0:
+        _QUOTES_CACHE[sym] = (now, result)
+    elif cached:
+        return cached[1]
+
+    return result
+
+
+@app.get("/api/quotes")
+def get_live_quotes(symbols: str):
+    sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()][:20]
+    quotes = {sym: _fetch_single_quote(sym) for sym in sym_list}
     return {"quotes": quotes}
+
 
 
 @app.get("/api/analyze/{ticker}")
