@@ -304,32 +304,26 @@ def health_check():
 
 
 @app.get("/api/search")
-async def search_tickers(q: str):
-    query = q.strip()
-    if len(query) < 1:
-        return {"results": []}
-
-    results = []
+def search_symbols(q: str = ""):
+    if not q or len(q.strip()) < 1:
+        return []
+    # Aquí puedes usar yfinance.Search(q) o tu lista local de emisoras
+    # Ejemplo rápido si usas yfinance >= 0.2.50:
     try:
-        async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
-            r = await client.get(
-                "https://query2.finance.yahoo.com/v1/finance/search",
-                params={"q": query, "quotesCount": 8, "newsCount": 0},
-            )
-            if r.status_code == 200:
-                quotes = r.json().get("quotes", [])
-                for item in quotes:
-                    sym = item.get("symbol")
-                    if sym and item.get("quoteType") in ("EQUITY", "ETF"):
-                        results.append({
-                            "symbol": sym,
-                            "name": item.get("shortname") or item.get("longname") or sym,
-                            "exchange": item.get("exchDisp") or item.get("exchange") or "GLOBAL",
-                        })
+        import yfinance as yf
+        results = yf.Search(q.strip(), max_results=6).quotes
+        return [
+            {
+                "symbol": r.get("symbol"),
+                "name": r.get("shortname") or r.get("longname") or r.get("symbol"),
+                "exchange": r.get("exchange", ""),
+            }
+            for r in results
+            if r.get("symbol")
+        ]
     except Exception:
-        pass
+        return []
 
-    return {"results": results[:8]}
 
 
 @app.get("/api/quotes")
