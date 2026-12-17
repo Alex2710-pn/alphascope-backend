@@ -4,4 +4,5 @@ httpx
 pydantic
 python-dotenv
 google-genai
-yfinance
+yfinance>=0.2.54
+
